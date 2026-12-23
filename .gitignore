@@ -1,0 +1,6 @@
+.env
+data/
+grafana-data/
+*.log
+dbip.mmdb
+__pycache__/
