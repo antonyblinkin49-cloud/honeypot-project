@@ -13,6 +13,7 @@ LOGFILE = "honeypot.log"
 TIMEOUT = 30
 MAX_LEN = 256
 MAX_ATTEMPTS = 3
+MAX_CONNECTIONS = 200  # сколько соединений обрабатываем одновременно
 MIN_INTERVAL = 10  # не чаще одного уведомления в 10 секунд
 
 
@@ -75,7 +76,8 @@ async def ask(reader, writer, prompt: bytes) -> str:
 
 
 async def handle(reader, writer):
-    ip, port = writer.get_extra_info("peername")[:2]
+    peer = writer.get_extra_info("peername") or ("неизвестно", 0)
+    ip, port = peer[0], peer[1]
     country = get_country(ip)
     log({"event": "connect", "ip": ip, "port": port, "country": country})
     try:
@@ -92,15 +94,27 @@ async def handle(reader, writer):
                         f"Пароль: {password[:50]}")
             await asyncio.sleep(1.5)
             writer.write(b"\r\nLogin incorrect\r\n")
-    except (asyncio.TimeoutError, ConnectionError):
+    except (asyncio.TimeoutError, ConnectionError, ValueError):
+        # ValueError бывает, когда клиент прислал строку длиннее лимита readline
         pass
     finally:
         log({"event": "disconnect", "ip": ip})
         writer.close()
+        try:
+            await writer.wait_closed()
+        except Exception:
+            pass
+
+
+async def handle_limited(reader, writer, sem):
+    async with sem:
+        await handle(reader, writer)
 
 
 async def main():
-    server = await asyncio.start_server(handle, HOST, PORT)
+    sem = asyncio.Semaphore(MAX_CONNECTIONS)
+    server = await asyncio.start_server(
+        lambda r, w: handle_limited(r, w, sem), HOST, PORT)
     print(f"Honeypot слушает на {HOST}:{PORT}")
     if TG_TOKEN and TG_CHAT_ID:
         print("Telegram-уведомления включены")
